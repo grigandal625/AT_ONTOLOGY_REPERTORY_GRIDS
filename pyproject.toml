@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "at-ontology-repertory-grids"
-version = "0.1.0"
+version = "0.1.1"
 description = "Component for adaptive repertory grid method (F_am) support"
 authors = ["grigandal625"]
 readme = "README.md"

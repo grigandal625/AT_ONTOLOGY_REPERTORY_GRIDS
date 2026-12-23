@@ -1,3 +1,6 @@
+import os
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
@@ -28,3 +31,22 @@ class StartupTest(TestCase):
         second = prepare_environment()
         assert second["models"] == []
         assert User.objects.filter(username=DEFAULT_SUPERUSER_USERNAME).count() == 1
+
+    def test_prepare_environment_updates_existing_superuser_from_env(self):
+        User = get_user_model()
+        User.objects.create_superuser(
+            username="admin", email="old@example.com", password="old-password"
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "DJANGO_SUPERUSER_USERNAME": "admin",
+                "DJANGO_SUPERUSER_EMAIL": "new@example.com",
+                "DJANGO_SUPERUSER_PASSWORD": "new-password",
+            },
+        ):
+            prepare_environment()
+        user = User.objects.get(username="admin")
+        assert user.email == "new@example.com"
+        assert user.check_password("new-password")
+        assert user.is_superuser
