@@ -85,6 +85,10 @@ if __name__ == "__main__":
     management.call_command(
         "migrate", "course_structure", database="structure", interactive=False
     )
+    try:
+        management.call_command("createsuperuser", "--no-input")
+    except management.base.CommandError:
+        pass
     from at_ontology_repertory_grids.core.startup import prepare_environment
 
     prepare_environment()

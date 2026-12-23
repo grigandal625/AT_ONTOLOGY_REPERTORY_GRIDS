@@ -52,7 +52,7 @@ poetry run python -m at_ontology_repertory_grids
 При запуске `__main__.py`:
 - применяет миграции `default`, `ontology` и `course_structure` (в `structure`);
 - загружает стандартные модели онтологий (`at_ontology.model_definitions.load_standard_models_if_missing()`);
-- создаёт временного суперпользователя `admin` / `1=qpALzm` (только для admin служебной БД);
+- создаёт суперпользователя Django по `DJANGO_SUPERUSER_*` (`createsuperuser --no-input`); если переменные не заданы — fallback-создаёт временного суперпользователя `admin` / `1=qpALzm` (только для admin служебной БД);
 - запускает uvicorn с ASGI-обёрткой и `at_queue`-компонентом `ATOntologyRepertoryGrids`.
 
 ## Алгоритм
