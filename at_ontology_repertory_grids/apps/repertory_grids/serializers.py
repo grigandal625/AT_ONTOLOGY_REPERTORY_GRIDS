@@ -86,6 +86,10 @@ class ScoresPayloadSerializer(serializers.Serializer):
 class RepertoryGridModelSettingsSerializer(serializers.ModelSerializer):
     id = AsyncUUIDField(read_only=True)
     ontology_model_name = fields.CharField(max_length=255)
+    vertex_type_names = fields.JSONField(required=False)
+    hierarchy_relationship_type_name = fields.CharField(
+        max_length=255, required=False, allow_null=True, allow_blank=True
+    )
     intervals = fields.JSONField(required=False)
     created_at = fields.DateTimeField(read_only=True)
     updated_at = fields.DateTimeField(read_only=True)
@@ -95,6 +99,8 @@ class RepertoryGridModelSettingsSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "ontology_model_name",
+            "vertex_type_names",
+            "hierarchy_relationship_type_name",
             "intervals",
             "created_at",
             "updated_at",
@@ -120,7 +126,14 @@ class RepertoryGridModelSettingsSerializer(serializers.ModelSerializer):
         return {
             "id": str(instance.id),
             "ontology_model_name": instance.ontology_model_name,
+            "vertex_type_names": instance.vertex_type_names,
+            "hierarchy_relationship_type_name": (
+                instance.hierarchy_relationship_type_name
+            ),
             "intervals": instance.intervals,
+            "grids_count": await service.count_model_grids(
+                instance.ontology_model_name
+            ),
             "created_at": instance.created_at.isoformat(),
             "updated_at": instance.updated_at.isoformat(),
         }

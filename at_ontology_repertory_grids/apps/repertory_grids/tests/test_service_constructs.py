@@ -6,7 +6,13 @@ from at_ontology_repertory_grids.apps.repertory_grids import service
 from at_ontology_repertory_grids.apps.repertory_grids.models import Construct
 from at_ontology_repertory_grids.apps.repertory_grids.models import ConstructScore
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_HIERARCHY_TYPE_NAME,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_element,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    create_test_model_settings,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_ontology,
@@ -42,6 +48,10 @@ class ConstructsServiceTest(TestCase):
         )
         self.t2 = create_test_element(
             self.ontology_id, "topic", "T2", parent_id=self.sub["id"], name="c_t2"
+        )
+        create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
         )
 
     async def test_global_construct_crud_validation_and_stale(self):

@@ -11,8 +11,10 @@ from rest_framework.exceptions import ValidationError
 
 from at_ontology.apps.ontology.models import Ontology
 from at_ontology.apps.ontology.models import Relationship
+from at_ontology.apps.ontology.models import Vertex
 from at_ontology.apps.ontology_model.models import OntologyModel
 from at_ontology.apps.ontology_model.models import RelationshipType
+from at_ontology.apps.ontology_model.models import VertexType
 from at_ontology.apps.ontology_model.models import (
     RelationshipTypeArtifactDefinition,
 )
@@ -26,6 +28,12 @@ from at_ontology_repertory_grids.apps.repertory_grids.enums import (
 )
 from at_ontology_repertory_grids.apps.repertory_grids.exceptions import (
     MissingScoresConflict,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.exceptions import (
+    ModelSettingsInvalidConflict,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.exceptions import (
+    ModelSettingsRequiredConflict,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.direction import (
     DirectionRequest,
@@ -43,15 +51,16 @@ from at_ontology_repertory_grids.apps.repertory_grids.models import (
 from at_ontology_repertory_grids.apps.repertory_grids.models import default_intervals
 from at_ontology_structure.apps.course_structure import service as structure_service
 from at_ontology_structure.apps.course_structure.compatibility import (
-    find_course_model_for_ontology,
-)
-from at_ontology_structure.apps.course_structure.compatibility import (
-    get_compatible_models,
-)
-from at_ontology_structure.apps.course_structure.compatibility import (
     get_effective_settings,
 )
 from at_ontology_structure.apps.course_structure.enums import DEFAULT_MODEL_SETTINGS
+from at_ontology_structure.apps.course_structure.enums import (
+    DEFAULT_VERTEX_TYPE_NAMES,
+)
+from at_ontology_structure.apps.course_structure.enums import CourseElementType
+from at_ontology_structure.apps.course_structure.enums import (
+    VERTEX_ROLE_SETTINGS_KEYS,
+)
 from at_ontology_structure.apps.course_structure.exceptions import Conflict
 
 
@@ -90,11 +99,145 @@ def check_write_access(ontology: Ontology, user_id: int | None) -> None:
     check_read_access(ontology, user_id)
 
 
-async def get_course_model(ontology: Ontology) -> OntologyModel:
-    ontology_model = await find_course_model_for_ontology(ontology)
+async def is_settings_configured(ontology_model_name: str) -> bool:
+    settings = await RepertoryGridModelSettings.objects.filter(
+        ontology_model_name=ontology_model_name
+    ).afirst()
+    return bool(settings and settings.vertex_type_names)
+
+
+async def find_ontology_model_for_read(
+    ontology: Ontology,
+) -> OntologyModel | None:
+    models = [model async for model in ontology.imports.all()]
+    if not models:
+        return None
+    model_names = [model.name for model in models]
+    configured_names: set[str] = set()
+    async for settings in RepertoryGridModelSettings.objects.filter(
+        ontology_model_name__in=model_names
+    ):
+        if settings.vertex_type_names:
+            configured_names.add(settings.ontology_model_name)
+    configured = [
+        model for model in models if model.name in configured_names
+    ]
+    pool = configured or models
+    return sorted(pool, key=lambda model: model.name, reverse=True)[0]
+
+
+async def resolve_ontology_model(ontology: Ontology) -> OntologyModel:
+    ontology_model = await find_ontology_model_for_read(ontology)
     if ontology_model is None:
-        raise Conflict("Для онтологии не найдена совместимая модель")
+        raise Conflict("Для онтологии не найдена модель онтологии")
     return ontology_model
+
+
+async def count_model_grids(ontology_model_name: str) -> int:
+    count = 0
+    async for grid in RepertoryGrid.objects.all():
+        ontology = await Ontology.objects.filter(pk=grid.ontology_id).afirst()
+        if ontology is None:
+            continue
+        model = await find_ontology_model_for_read(ontology)
+        if model is not None and model.name == ontology_model_name:
+            count += 1
+    return count
+
+
+async def default_vertex_type_names(
+    ontology_model_name: str | None = None,
+) -> list[str]:
+    if ontology_model_name:
+        settings = await get_effective_settings(ontology_model_name)
+        names = [
+            settings[VERTEX_ROLE_SETTINGS_KEYS[code]]
+            for code in CourseElementType
+        ]
+    else:
+        names = [DEFAULT_VERTEX_TYPE_NAMES[code] for code in CourseElementType]
+    return list(
+        dict.fromkeys(
+            name.strip()
+            for name in names
+            if isinstance(name, str) and name.strip()
+        )
+    )
+
+
+async def validate_vertex_type_names(
+    value, ontology_model_name: str
+) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise ValidationError(
+            {"vertex_type_names": "Требуется непустой список типов вершин"}
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValidationError(
+                {"vertex_type_names": "Тип вершины должен быть непустой строкой"}
+            )
+        name = item.strip()
+        if name not in seen:
+            seen.add(name)
+            cleaned.append(name)
+    ontology_model = await OntologyModel.objects.filter(
+        name=ontology_model_name
+    ).afirst()
+    if ontology_model is not None:
+        existing = {
+            name
+            async for name in VertexType.objects.filter(
+                ontology_model=ontology_model, name__in=cleaned
+            ).values_list("name", flat=True)
+        }
+        missing = [name for name in cleaned if name not in existing]
+        if missing:
+            raise ValidationError(
+                {
+                    "vertex_type_names": (
+                        f"Тип вершины «{missing[0]}» отсутствует в модели "
+                        "онтологии"
+                    )
+                }
+            )
+    return cleaned
+
+
+async def validate_hierarchy_relationship_type_name(
+    value, ontology_model_name: str
+) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError(
+            {
+                "hierarchy_relationship_type_name": (
+                    "Тип иерархической связи должен быть строкой"
+                )
+            }
+        )
+    if not value.strip():
+        return None
+    name = value.strip()
+    ontology_model = await OntologyModel.objects.filter(
+        name=ontology_model_name
+    ).afirst()
+    if ontology_model is not None:
+        exists = await RelationshipType.objects.filter(
+            ontology_model=ontology_model, name=name
+        ).aexists()
+        if not exists:
+            raise ValidationError(
+                {
+                    "hierarchy_relationship_type_name": (
+                        f"Тип связи «{name}» отсутствует в модели онтологии"
+                    )
+                }
+            )
+    return name
 
 
 def validate_intervals(intervals) -> list[dict]:
@@ -269,6 +412,43 @@ async def _validate_interval_types_for_model(
             )
 
 
+async def _reconcile_model_vertex_types(
+    model_name: str,
+    old_names: list[str] | None,
+    new_names: list[str],
+) -> None:
+    changed = old_names is None or sorted(old_names) != sorted(new_names)
+    if not changed:
+        return
+    affected: list[tuple[Ontology, OntologyModel]] = []
+    async for ontology in Ontology.objects.all():
+        model = await find_ontology_model_for_read(ontology)
+        if model is not None and model.name == model_name:
+            affected.append((ontology, model))
+    if not affected:
+        return
+    for ontology, model in affected:
+        excluded_ids = [
+            vertex_id
+            async for vertex_id in Vertex.objects.filter(
+                ontology=ontology, type__ontology_model=model
+            )
+            .exclude(type__name__in=new_names)
+            .values_list("id", flat=True)
+        ]
+        async for grid in RepertoryGrid.objects.filter(
+            ontology_id=ontology.id
+        ):
+            if excluded_ids:
+                await ConstructScore.objects.filter(
+                    grid=grid, element_id__in=excluded_ids
+                ).adelete()
+            grid.results_stale = True
+            await grid.asave(
+                update_fields=["results_stale", "updated_at"]
+            )
+
+
 async def _serialize_model_setting(instance: RepertoryGridModelSettings) -> dict:
     try:
         intervals = await normalize_intervals(
@@ -279,7 +459,14 @@ async def _serialize_model_setting(instance: RepertoryGridModelSettings) -> dict
     return {
         "id": str(instance.id),
         "ontology_model_name": instance.ontology_model_name,
+        "vertex_type_names": instance.vertex_type_names,
+        "hierarchy_relationship_type_name": (
+            instance.hierarchy_relationship_type_name
+        ),
         "intervals": intervals,
+        "grids_count": await count_model_grids(
+            instance.ontology_model_name
+        ),
         "created_at": instance.created_at.isoformat(),
         "updated_at": instance.updated_at.isoformat(),
     }
@@ -319,6 +506,12 @@ async def create_model_setting(data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValidationError({"detail": "Ожидается объект настроек"})
     name = _validate_model_name(data.get("ontology_model_name"))
+    vertex_type_names = await validate_vertex_type_names(
+        data.get("vertex_type_names"), name
+    )
+    hierarchy_name = await validate_hierarchy_relationship_type_name(
+        data.get("hierarchy_relationship_type_name"), name
+    )
     intervals = await normalize_intervals(
         data.get("intervals", default_intervals()), name
     )
@@ -329,10 +522,16 @@ async def create_model_setting(data: dict) -> dict:
         raise Conflict("Настройки для этой модели онтологии уже существуют")
     try:
         instance = await RepertoryGridModelSettings.objects.acreate(
-            ontology_model_name=name, intervals=intervals
+            ontology_model_name=name,
+            vertex_type_names=vertex_type_names,
+            hierarchy_relationship_type_name=hierarchy_name,
+            intervals=intervals,
         )
     except IntegrityError as exc:
         raise Conflict("Настройки для этой модели онтологии уже существуют") from exc
+    await _reconcile_model_vertex_types(
+        name, None, vertex_type_names
+    )
     return await _serialize_model_setting(instance)
 
 
@@ -341,6 +540,7 @@ async def update_model_setting(setting_id, data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValidationError({"detail": "Ожидается объект настроек"})
     update_fields = []
+    old_vertex_type_names = list(instance.vertex_type_names or [])
     target_name = instance.ontology_model_name
     if "ontology_model_name" in data:
         name = _validate_model_name(data["ontology_model_name"])
@@ -352,6 +552,34 @@ async def update_model_setting(setting_id, data: dict) -> dict:
             instance.ontology_model_name = name
             target_name = name
             update_fields.append("ontology_model_name")
+    raw_vertex_names = (
+        data["vertex_type_names"]
+        if "vertex_type_names" in data
+        else instance.vertex_type_names
+    )
+    vertex_type_names = await validate_vertex_type_names(
+        raw_vertex_names, target_name
+    )
+    if (
+        "vertex_type_names" in data
+        or instance.vertex_type_names != vertex_type_names
+    ):
+        instance.vertex_type_names = vertex_type_names
+        update_fields.append("vertex_type_names")
+    raw_hierarchy_name = (
+        data["hierarchy_relationship_type_name"]
+        if "hierarchy_relationship_type_name" in data
+        else instance.hierarchy_relationship_type_name
+    )
+    hierarchy_name = await validate_hierarchy_relationship_type_name(
+        raw_hierarchy_name, target_name
+    )
+    if (
+        "hierarchy_relationship_type_name" in data
+        or instance.hierarchy_relationship_type_name != hierarchy_name
+    ):
+        instance.hierarchy_relationship_type_name = hierarchy_name
+        update_fields.append("hierarchy_relationship_type_name")
     if "intervals" in data:
         intervals = await normalize_intervals(data["intervals"], target_name)
         await _validate_interval_types_for_model(target_name, intervals)
@@ -368,6 +596,11 @@ async def update_model_setting(setting_id, data: dict) -> dict:
             await instance.asave(update_fields=update_fields)
         except IntegrityError as exc:
             raise Conflict("Настройки для этой модели онтологии уже существуют") from exc
+    await _reconcile_model_vertex_types(
+        instance.ontology_model_name,
+        old_vertex_type_names,
+        list(instance.vertex_type_names or []),
+    )
     return await _serialize_model_setting(instance)
 
 
@@ -392,9 +625,17 @@ async def get_default_model_settings(ontology_model_name: str | None = None) -> 
         }
         for rule in default_intervals()
     ]
+    grids_count = 0
+    if ontology_model_name:
+        grids_count = await count_model_grids(ontology_model_name)
     return {
         "ontology_model_name": ontology_model_name,
+        "vertex_type_names": await default_vertex_type_names(
+            ontology_model_name
+        ),
+        "hierarchy_relationship_type_name": None,
         "intervals": intervals,
+        "grids_count": grids_count,
     }
 
 
@@ -402,10 +643,50 @@ async def list_models_data() -> list[dict]:
     return await structure_service.list_models_data()
 
 
+async def _serialize_ontology_item(ontology: Ontology) -> dict:
+    model = await find_ontology_model_for_read(ontology)
+    settings_configured = False
+    elements_count = 0
+    if model is None:
+        ontology_model_name = None
+        ontology_model_id = None
+    else:
+        ontology_model_name = model.name
+        ontology_model_id = str(model.id)
+        settings = await RepertoryGridModelSettings.objects.filter(
+            ontology_model_name=model.name
+        ).afirst()
+        settings_configured = bool(settings and settings.vertex_type_names)
+        if settings_configured:
+            elements_count = await Vertex.objects.filter(
+                ontology=ontology,
+                type__ontology_model=model,
+                type__name__in=settings.vertex_type_names,
+            ).acount()
+        else:
+            elements_count = await Vertex.objects.filter(
+                ontology=ontology
+            ).acount()
+    return {
+        "id": str(ontology.id),
+        "name": ontology.name,
+        "label": ontology.label,
+        "description": ontology.description,
+        "user_id": ontology.user_id,
+        "ontology_model_id": ontology_model_id,
+        "ontology_model_name": ontology_model_name,
+        "settings_configured": settings_configured,
+        "elements_count": elements_count,
+    }
+
+
 async def list_ontologies_data(
     user_id: int | None, model_names: list[str] | None = None
 ) -> dict:
-    if not model_names:
+    names = None
+    if model_names:
+        names = [str(name) for name in model_names]
+    else:
         env_names = [
             name.strip()
             for name in os.getenv(
@@ -414,17 +695,38 @@ async def list_ontologies_data(
             if name.strip()
         ]
         if env_names:
-            model_names = env_names
-        else:
-            compatible_models = await get_compatible_models()
-            model_names = [ontology_model.name for ontology_model in compatible_models]
-    return await structure_service.list_ontologies_data(
-        user_id, model_names=model_names
-    )
+            names = env_names
+    filter_models = None
+    if names is not None:
+        filter_models = [
+            model
+            async for model in OntologyModel.objects.filter(name__in=names)
+        ]
+        found_names = {model.name for model in filter_models}
+        missing = [name for name in names if name not in found_names]
+        if missing:
+            raise ValidationError(
+                {"models": "Модель онтологии не найдена"}
+            )
+    queryset = Ontology.objects.all().order_by("name")
+    if filter_models is not None:
+        if not filter_models:
+            return {"public": [], "personal": []}
+        queryset = queryset.filter(imports__in=filter_models).distinct()
+    public = []
+    async for ontology in queryset.filter(user_id__isnull=True):
+        public.append(await _serialize_ontology_item(ontology))
+    personal = []
+    if user_id is not None:
+        async for ontology in queryset.filter(user_id=user_id):
+            personal.append(await _serialize_ontology_item(ontology))
+    return {"public": public, "personal": personal}
 
 
 async def get_ontology_detail(ontology_id: str, user_id: int | None) -> dict:
-    return await structure_service.get_ontology_detail(ontology_id, user_id)
+    ontology = await get_ontology_or_404(ontology_id)
+    check_read_access(ontology, user_id)
+    return await _serialize_ontology_item(ontology)
 
 
 async def get_ontology_tree(ontology_id: str, user_id: int | None) -> dict:
@@ -453,44 +755,71 @@ async def list_model_type_property_names(
 class ScopeContext:
     ontology: Ontology
     ontology_model: OntologyModel
-    settings: dict
+    settings: RepertoryGridModelSettings
     candidates: list[dict]
     ancestor_ids: dict[str, set[str]]
 
 
-def _public_node(node: dict) -> dict:
+def _vertex_sort_key(vertex: Vertex) -> tuple:
+    return (
+        (vertex.label or vertex.name or "").lower(),
+        vertex.name or "",
+        str(vertex.id),
+    )
+
+
+def _serialize_vertex(
+    vertex: Vertex, parent_id: str | None = None
+) -> dict:
     return {
-        "id": str(node.get("id")),
-        "name": node.get("name"),
-        "label": node.get("label"),
-        "type": node.get("type"),
-        "type_label": node.get("type_label"),
-        "parent_id": node.get("parent_id"),
+        "id": str(vertex.id),
+        "name": vertex.name,
+        "label": vertex.label,
+        "description": vertex.description,
+        "type": vertex.type.name,
+        "type_label": vertex.type.label or vertex.type.name,
+        "parent_id": parent_id,
     }
 
 
-def extract_full_scope_data(
-    tree: list[dict],
-) -> tuple[list[dict], dict[str, set[str]]]:
-    candidates: list[dict] = []
-    ancestor_ids: dict[str, set[str]] = {}
-    seen: set[str] = set()
-
-    def walk(nodes, ancestors):
-        for node in nodes or []:
-            node_id = str(node.get("id"))
-            if node_id in seen:
-                continue
-            seen.add(node_id)
-            candidates.append(_public_node(node))
-            ancestor_ids[node_id] = set(ancestors)
-            walk(
-                node.get("children") or [],
-                set(ancestors) | {node_id},
+async def get_required_model_settings(
+    ontology: Ontology,
+) -> tuple[OntologyModel, RepertoryGridModelSettings]:
+    ontology_model = await resolve_ontology_model(ontology)
+    settings = await RepertoryGridModelSettings.objects.filter(
+        ontology_model_name=ontology_model.name
+    ).afirst()
+    if settings is None or not settings.vertex_type_names:
+        raise ModelSettingsRequiredConflict()
+    names = settings.vertex_type_names
+    if not isinstance(names, list) or not all(
+        isinstance(name, str) and name.strip() for name in names
+    ):
+        raise ModelSettingsInvalidConflict(
+            "Список типов вершин в настройках модели некорректен"
+        )
+    existing_names = {
+        name
+        async for name in VertexType.objects.filter(
+            ontology_model=ontology_model, name__in=names
+        ).values_list("name", flat=True)
+    }
+    missing = [name for name in names if name not in existing_names]
+    if missing:
+        raise ModelSettingsInvalidConflict(
+            f"Тип вершины «{missing[0]}» отсутствует в модели онтологии"
+        )
+    hierarchy_name = settings.hierarchy_relationship_type_name
+    if hierarchy_name:
+        hierarchy_type = await RelationshipType.objects.filter(
+            ontology_model=ontology_model, name=hierarchy_name
+        ).afirst()
+        if hierarchy_type is None:
+            raise ModelSettingsInvalidConflict(
+                "Тип иерархической связи "
+                f"«{hierarchy_name}» отсутствует в модели онтологии"
             )
-
-    walk(tree, set())
-    return candidates, ancestor_ids
+    return ontology_model, settings
 
 
 async def get_scope_context(
@@ -501,12 +830,105 @@ async def get_scope_context(
         check_write_access(ontology, user_id)
     else:
         check_read_access(ontology, user_id)
-    ontology_model = await get_course_model(ontology)
-    settings = await get_effective_settings(ontology_model.name)
-    tree_data = await structure_service.get_ontology_tree(
-        str(ontology.id), user_id
+    ontology_model, settings = await get_required_model_settings(ontology)
+    vertices = [
+        vertex
+        async for vertex in Vertex.objects.filter(
+            ontology=ontology,
+            type__ontology_model=ontology_model,
+            type__name__in=settings.vertex_type_names,
+        ).select_related("type")
+    ]
+    vertices_by_id = {str(vertex.id): vertex for vertex in vertices}
+    hierarchy_name = settings.hierarchy_relationship_type_name
+    if not hierarchy_name:
+        ordered = sorted(vertices, key=_vertex_sort_key)
+        candidates = [
+            _serialize_vertex(vertex, parent_id=None) for vertex in ordered
+        ]
+        ancestor_ids = {str(vertex.id): set() for vertex in ordered}
+        return ScopeContext(
+            ontology=ontology,
+            ontology_model=ontology_model,
+            settings=settings,
+            candidates=candidates,
+            ancestor_ids=ancestor_ids,
+        )
+
+    hierarchy_type = await RelationshipType.objects.filter(
+        ontology_model=ontology_model, name=hierarchy_name
+    ).aget()
+    vertex_ids = [vertex.id for vertex in vertices]
+    parents_by_child = {str(vertex.id): [] for vertex in vertices}
+    async for source_id, target_id in Relationship.objects.filter(
+        ontology=ontology,
+        type=hierarchy_type,
+        source_id__in=vertex_ids,
+        target_id__in=vertex_ids,
+    ).values_list("source_id", "target_id"):
+        source = str(source_id)
+        target = str(target_id)
+        if source in vertices_by_id and target in vertices_by_id:
+            parents_by_child[target].append(source)
+    chosen_parent: dict[str, str] = {}
+    for child_id, parent_ids in parents_by_child.items():
+        unique_parent_ids = sorted(
+            set(parent_ids),
+            key=lambda parent_id: _vertex_sort_key(
+                vertices_by_id[parent_id]
+            ),
+        )
+        if unique_parent_ids:
+            chosen_parent[child_id] = unique_parent_ids[0]
+    children_by_parent = {vertex_id: [] for vertex_id in vertices_by_id}
+    for child_id, parent_id in chosen_parent.items():
+        children_by_parent[parent_id].append(child_id)
+    candidates: list[dict] = []
+    ancestor_ids: dict[str, set[str]] = {}
+    visited: set[str] = set()
+
+    def build(
+        vertex_id: str,
+        parent_id: str | None,
+        ancestors: set[str],
+    ) -> None:
+        if vertex_id in visited:
+            return
+        visited.add(vertex_id)
+        candidates.append(
+            _serialize_vertex(vertices_by_id[vertex_id], parent_id=parent_id)
+        )
+        ancestor_ids[vertex_id] = set(ancestors)
+        child_ids = sorted(
+            (
+                child_id
+                for child_id in children_by_parent[vertex_id]
+                if child_id not in visited
+            ),
+            key=lambda child_id: _vertex_sort_key(
+                vertices_by_id[child_id]
+            ),
+        )
+        next_ancestors = set(ancestors) | {vertex_id}
+        for child_id in child_ids:
+            build(child_id, vertex_id, next_ancestors)
+
+    root_ids = sorted(
+        (
+            vertex_id
+            for vertex_id in vertices_by_id
+            if vertex_id not in chosen_parent
+        ),
+        key=lambda vertex_id: _vertex_sort_key(vertices_by_id[vertex_id]),
     )
-    candidates, ancestor_ids = extract_full_scope_data(tree_data.get("tree", []))
+    for vertex_id in root_ids:
+        build(vertex_id, None, set())
+    for vertex_id in sorted(
+        vertices_by_id,
+        key=lambda vertex_id: _vertex_sort_key(vertices_by_id[vertex_id]),
+    ):
+        if vertex_id not in visited:
+            build(vertex_id, None, set())
     return ScopeContext(
         ontology=ontology,
         ontology_model=ontology_model,
@@ -545,22 +967,6 @@ def serialize_generated_link(link: GeneratedGridLink) -> dict:
         "direction_uncertain": link.direction_uncertain,
         "ontology_relationship_id": str(link.ontology_relationship_id),
     }
-
-
-def _tree_node_index(tree: list[dict]) -> dict[str, dict]:
-    index: dict[str, dict] = {}
-
-    def walk(nodes, seen):
-        for node in nodes or []:
-            node_id = str(node.get("id"))
-            if node_id in seen:
-                continue
-            seen.add(node_id)
-            index[node_id] = node
-            walk(node.get("children") or [], seen)
-
-    walk(tree, set())
-    return index
 
 
 def _grid_summary(
@@ -636,7 +1042,6 @@ async def resolve_grid_access(
 async def list_grids(ontology_id, user_id: int | None) -> list[dict]:
     ontology = await get_ontology_or_404(ontology_id)
     check_read_access(ontology, user_id)
-    await get_course_model(ontology)
     result = []
     async for grid in RepertoryGrid.objects.filter(
         ontology_id=ontology.id

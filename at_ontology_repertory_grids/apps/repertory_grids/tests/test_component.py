@@ -15,7 +15,13 @@ from at_ontology_repertory_grids.apps.repertory_grids.exceptions import (
     MissingScoresConflict,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_HIERARCHY_TYPE_NAME,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_element,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    create_test_model_settings,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_ontology,
@@ -32,6 +38,10 @@ class ComponentMethodsTest(TransactionTestCase):
 
     def setUp(self):
         self.model, _ = load_test_models()
+        create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
+        )
 
     def _run(self, coro_fn):
         async def runner():

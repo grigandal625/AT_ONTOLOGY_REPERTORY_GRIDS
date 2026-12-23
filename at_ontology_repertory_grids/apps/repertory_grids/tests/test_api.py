@@ -3,10 +3,22 @@ from rest_framework.test import APIClient
 
 from at_ontology_structure.apps.course_structure import service as structure_service
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_HIERARCHY_TYPE_NAME,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_element,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    auth_as,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    create_test_model_settings,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_ontology,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.models import (
+    RepertoryGridModelSettings,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     load_test_models,
@@ -47,6 +59,10 @@ class APITestCase(TestCase):
             "T2",
             parent_id=self.sub1["id"],
             name="api_t2",
+        )
+        create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
         )
 
     def test_schema_endpoints(self):
@@ -168,6 +184,117 @@ class APITestCase(TestCase):
         )
         assert response.status_code == 200
         assert response.json()[0]["element_id"] == self.root["id"]
+
+    def test_settings_vertex_types_patch_removes_excluded_scores(self):
+        grid = self.client.post(
+            f"/api/ontologies/{self.ontology_id}/grids/",
+            {},
+            format="json",
+        ).json()
+        construct = self.client.post(
+            "/api/constructs/", {"name": "PatchCleanupK"}, format="json"
+        ).json()
+        response = self.client.post(
+            f"/api/ontologies/{self.ontology_id}/grids/{grid['id']}/scores/",
+            {
+                "scores": [
+                    {
+                        "construct_id": construct["id"],
+                        "element_id": self.root["id"],
+                        "value": 10,
+                    },
+                    {
+                        "construct_id": construct["id"],
+                        "element_id": self.t1["id"],
+                        "value": 90,
+                    },
+                ]
+            },
+            format="json",
+        )
+        assert response.status_code == 200
+        settings = RepertoryGridModelSettings.objects.get(
+            ontology_model_name=self.model.name
+        )
+        with auth_as(42, is_superuser=True):
+            response = self.client.patch(
+                f"/api/repertory-grid-model-settings/{settings.id}/",
+                {
+                    "vertex_type_names": [
+                        "CourceDiscipline.vertex_types.Section"
+                    ]
+                },
+                format="json",
+                HTTP_AUTHORIZATION="Token tok",
+            )
+        assert response.status_code == 200
+        assert response.json()["vertex_type_names"] == [
+            "CourceDiscipline.vertex_types.Section"
+        ]
+        detail = self.client.get(
+            f"/api/ontologies/{self.ontology_id}/grids/{grid['id']}/"
+        )
+        assert detail.status_code == 200
+        body = detail.json()
+        assert [item["id"] for item in body["elements"]] == [self.root["id"]]
+        assert [item["element_id"] for item in body["scores"]] == [
+            self.root["id"]
+        ]
+        assert body["results_stale"] is True
+
+    def test_grid_operations_require_settings(self):
+        response = self.client.post(
+            f"/api/ontologies/{self.ontology_id}/grids/",
+            {},
+            format="json",
+        )
+        assert response.status_code == 201
+        grid_id = response.json()["id"]
+        RepertoryGridModelSettings.objects.all().delete()
+        response = self.client.get(f"/api/ontologies/{self.ontology_id}/")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["ontology_model_name"] == self.model.name
+        assert body["settings_configured"] is False
+        assert body["elements_count"] == 4
+        response = self.client.post(
+            f"/api/ontologies/{self.ontology_id}/grids/",
+            {},
+            format="json",
+        )
+        assert response.status_code == 409
+        assert response.json()["code"] == "model_settings_required"
+        base = f"/api/ontologies/{self.ontology_id}/grids/{grid_id}"
+        response = self.client.get(f"{base}/")
+        assert response.status_code == 409
+        assert response.json()["code"] == "model_settings_required"
+        response = self.client.post(f"{base}/scores/", {"scores": []}, format="json")
+        assert response.status_code == 409
+        assert response.json()["code"] == "model_settings_required"
+        response = self.client.post(f"{base}/generate/", {}, format="json")
+        assert response.status_code == 409
+        assert response.json()["code"] == "model_settings_required"
+        assert (
+            self.client.get(f"/api/ontologies/{self.ontology_id}/grids/").status_code
+            == 200
+        )
+        assert self.client.delete(f"{base}/").status_code == 204
+
+    def test_grid_operations_invalid_stored_settings(self):
+        response = self.client.post(
+            f"/api/ontologies/{self.ontology_id}/grids/",
+            {},
+            format="json",
+        )
+        grid_id = response.json()["id"]
+        RepertoryGridModelSettings.objects.all().update(
+            vertex_type_names=["missing.vertex-type"]
+        )
+        response = self.client.get(
+            f"/api/ontologies/{self.ontology_id}/grids/{grid_id}/"
+        )
+        assert response.status_code == 409
+        assert response.json()["code"] == "model_settings_invalid"
 
     def test_grid_construct_score_generate_and_delete_flow(self):
         response = self.client.post(

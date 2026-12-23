@@ -271,7 +271,7 @@ class ScoreViewSet(
             request_user_id(self.request),
             write=write,
         )
-        await service.get_course_model(ontology)
+        await service.get_required_model_settings(ontology)
         return ConstructScore.objects.filter(grid=grid)
 
     async def alist(self, request, *args, **kwargs):

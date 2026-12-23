@@ -29,6 +29,13 @@ from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_element,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_COURSE_VERTEX_TYPE_NAMES,
+    DEFAULT_HIERARCHY_TYPE_NAME,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    create_test_model_settings,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_ontology,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
@@ -163,6 +170,10 @@ class GenerationServiceTest(TestCase):
             "PTopic",
             parent_id=self.p_section["id"],
             user_id=42,
+        )
+        self.settings = create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
         )
 
     async def _make_grid(self, _scope_id=None, user_id=None):
@@ -554,11 +565,12 @@ class GenerationServiceTest(TestCase):
 
     async def test_interval_settings_skip_and_type_mapping(self):
         hierarchy_type = "CourceDiscipline.relationship_types.Hierarchy"
-        await RepertoryGridModelSettings.objects.acreate(
-            ontology_model_name=self.model.name,
+        await RepertoryGridModelSettings.objects.filter(
+            ontology_model_name=self.model.name
+        ).aupdate(
             intervals=[
                 {"min": 0, "max": 10, "relationship_type_name": hierarchy_type}
-            ],
+            ]
         )
         ontology_id, t1, t2 = await self._create_two_topic_ontology("interval")
         grid = await service.create_grid(ontology_id, {}, user_id=None)
@@ -645,6 +657,67 @@ class GenerationServiceTest(TestCase):
         )
 
 
+    async def test_generation_without_hierarchy_includes_all_pairs(self):
+        await RepertoryGridModelSettings.objects.filter(
+            ontology_model_name=self.model.name
+        ).aupdate(hierarchy_relationship_type_name=None)
+        ontology = await structure_service.create_ontology(
+            {
+                "name": "NoHierarchyGen",
+                "ontology_model_id": str(self.model.id),
+                "is_public": True,
+            },
+            user_id=None,
+        )
+        root = await structure_service.create_element(
+            ontology["id"], {"type": "section", "label": "Root"}, user_id=None
+        )
+        child = await structure_service.create_element(
+            ontology["id"],
+            {
+                "type": "topic",
+                "label": "Child",
+                "parent_id": root["id"],
+            },
+            user_id=None,
+        )
+        grid = await service.create_grid(ontology["id"], {}, user_id=None)
+        assert {item["id"] for item in grid["elements"]} == {
+            root["id"],
+            child["id"],
+        }
+        construct = await service.create_construct({"name": "NoHierK"})
+        await service.save_scores(
+            ontology["id"],
+            grid["id"],
+            {
+                "scores": [
+                    {
+                        "construct_id": construct["id"],
+                        "element_id": root["id"],
+                        "value": 0,
+                    },
+                    {
+                        "construct_id": construct["id"],
+                        "element_id": child["id"],
+                        "value": 100,
+                    },
+                ]
+            },
+            user_id=None,
+        )
+        result = await service.generate_grid_links(
+            ontology["id"], grid["id"], user_id=None
+        )
+        assert result["pairs_total"] == 1
+        assert result["links_count"] == 1
+        pair = {
+            result["links"][0]["source_element_id"],
+            result["links"][0]["target_element_id"],
+        }
+        assert pair == {root["id"], child["id"]}
+
+
 class ExampleGenerationTest(TestCase):
     databases = {"default", "ontology", "structure"}
 
@@ -668,6 +741,10 @@ class ExampleGenerationTest(TestCase):
                 name=f"t{index}",
             )
             self.elements[f"T{index}"] = element
+        create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
+        )
 
     async def test_spec_example_links_match_expected(self):
         grid = await service.create_grid(self.ontology_id, {}, user_id=None)

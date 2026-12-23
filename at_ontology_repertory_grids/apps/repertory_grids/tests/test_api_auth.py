@@ -9,7 +9,13 @@ from rest_framework.test import APIClient
 from at_ontology_repertory_grids.apps.repertory_grids import service
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import auth_as
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_HIERARCHY_TYPE_NAME,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_element,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    create_test_model_settings,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_ontology,
@@ -62,6 +68,10 @@ class APIAuthTest(TestCase):
             "PersonalTopic2",
             parent_id=self.personal_section["id"],
             user_id=42,
+        )
+        create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
         )
         self.personal_grid = async_to_sync(service.create_grid)(
             self.personal["id"],

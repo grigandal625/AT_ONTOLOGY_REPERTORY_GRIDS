@@ -3,18 +3,44 @@ from rest_framework.exceptions import NotAuthenticated
 from rest_framework.exceptions import NotFound
 from rest_framework.exceptions import ValidationError
 
+import uuid
+
 from at_ontology.apps.ontology.models import Ontology
+from at_ontology.apps.ontology.models import Relationship
+from at_ontology.apps.ontology.models import Vertex
+from at_ontology.apps.ontology_model.models import OntologyModel
+from at_ontology.apps.ontology_model.models import RelationshipType
+from at_ontology.apps.ontology_model.models import VertexType
 from at_ontology_repertory_grids.apps.repertory_grids import service
+from at_ontology_repertory_grids.apps.repertory_grids.exceptions import (
+    ModelSettingsInvalidConflict,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.exceptions import (
+    ModelSettingsRequiredConflict,
+)
 from at_ontology_repertory_grids.apps.repertory_grids.models import Construct
 from at_ontology_repertory_grids.apps.repertory_grids.models import ConstructScore
+from at_ontology_repertory_grids.apps.repertory_grids.models import (
+    RepertoryGridModelSettings,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_HIERARCHY_TYPE_NAME,
+    DEFAULT_COURSE_VERTEX_TYPE_NAMES,
+)
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_element,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    create_test_model_settings,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     create_test_ontology,
 )
 from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
     load_test_models,
+)
+from at_ontology_repertory_grids.apps.repertory_grids.tests.helpers import (
+    DEFAULT_COURSE_MODEL_NAME,
 )
 from at_ontology_structure.apps.course_structure import service as structure_service
 from at_ontology_structure.apps.course_structure.exceptions import Conflict
@@ -59,6 +85,10 @@ class GridServiceTest(TestCase):
         self.t4 = create_test_element(
             self.ontology_id, "topic", "T4", parent_id=self.sub2["id"], name="t4"
         )
+        self.settings = create_test_model_settings(
+            self.model.name,
+            hierarchy_relationship_type_name=DEFAULT_HIERARCHY_TYPE_NAME,
+        )
 
     async def test_full_ontology_context_candidates(self):
         context = await service.get_scope_context(self.ontology_id, user_id=None)
@@ -78,26 +108,146 @@ class GridServiceTest(TestCase):
             self.sub1["id"],
         }
 
-    def test_extract_full_scope_data_cycle_safe(self):
-        def node(node_id, children=None, type_code="topic"):
-            return {
-                "id": node_id,
-                "name": node_id,
-                "label": node_id,
-                "type": type_code,
-                "type_label": type_code,
-                "parent_id": None,
-                "children": children or [],
-            }
+    async def test_scope_context_hierarchy_cycle_safe(self):
+        hierarchy_type = await RelationshipType.objects.filter(
+            ontology_model=self.model, name=DEFAULT_HIERARCHY_TYPE_NAME
+        ).aget()
+        await Relationship.objects.acreate(
+            name=f"cycle_{uuid.uuid4().hex[:8]}",
+            ontology_id=self.ontology_id,
+            type=hierarchy_type,
+            source_id=uuid.UUID(self.t1["id"]),
+            target_id=uuid.UUID(self.root["id"]),
+        )
+        context = await service.get_scope_context(self.ontology_id, user_id=None)
+        candidate_ids = [item["id"] for item in context.candidates]
+        assert len(candidate_ids) == 7
+        assert set(candidate_ids) == {
+            self.root["id"],
+            self.sub1["id"],
+            self.t1["id"],
+            self.t2["id"],
+            self.sub2["id"],
+            self.t3["id"],
+            self.t4["id"],
+        }
 
-        t1 = node("t1")
-        cyclic_child = node("s", [t1])
-        cyclic_child["children"].append(cyclic_child)
-        tree = [node("root", [cyclic_child], "section")]
-        candidates, ancestors = service.extract_full_scope_data(tree)
-        assert [item["id"] for item in candidates] == ["root", "s", "t1"]
-        assert ancestors["root"] == set()
-        assert ancestors["t1"] == {"root", "s"}
+    async def test_scope_context_requires_settings(self):
+        await RepertoryGridModelSettings.objects.all().adelete()
+        with self.assertRaises(ModelSettingsRequiredConflict) as ctx:
+            await service.get_scope_context(self.ontology_id, user_id=None)
+        assert ctx.exception.detail["code"] == "model_settings_required"
+        with self.assertRaises(ModelSettingsRequiredConflict):
+            await service.create_grid(self.ontology_id, {}, user_id=None)
+
+    async def test_scope_context_invalid_settings_when_type_removed(self):
+        await RepertoryGridModelSettings.objects.filter(
+            pk=self.settings["id"]
+        ).aupdate(vertex_type_names=["missing.vertex-type"])
+        with self.assertRaises(ModelSettingsInvalidConflict) as ctx:
+            await service.get_scope_context(self.ontology_id, user_id=None)
+        assert ctx.exception.detail["code"] == "model_settings_invalid"
+        await RepertoryGridModelSettings.objects.filter(
+            pk=self.settings["id"]
+        ).aupdate(
+            vertex_type_names=DEFAULT_COURSE_VERTEX_TYPE_NAMES,
+            hierarchy_relationship_type_name="missing.relationship-type",
+        )
+        with self.assertRaises(ModelSettingsInvalidConflict):
+            await service.get_scope_context(self.ontology_id, user_id=None)
+
+    async def test_scope_context_without_hierarchy_allows_all_pairs(self):
+        await RepertoryGridModelSettings.objects.filter(
+            pk=self.settings["id"]
+        ).aupdate(hierarchy_relationship_type_name=None)
+        context = await service.get_scope_context(self.ontology_id, user_id=None)
+        assert [item["label"] for item in context.candidates] == [
+            "Section",
+            "Sub1",
+            "Sub2",
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+        ]
+        assert all(item["parent_id"] is None for item in context.candidates)
+        assert all(
+            context.ancestor_ids[item["id"]] == set()
+            for item in context.candidates
+        )
+        assert context.candidates[0]["type"].startswith(
+            "CourceDiscipline.vertex_types."
+        )
+        assert service.are_in_different_branches(
+            context.ancestor_ids, self.root["id"], self.t1["id"]
+        ) is True
+        assert service.are_in_different_branches(
+            context.ancestor_ids, self.root["id"], self.root["id"]
+        ) is False
+
+    async def test_scope_context_with_hierarchy_preorder_and_ancestors(self):
+        context = await service.get_scope_context(self.ontology_id, user_id=None)
+        assert [item["id"] for item in context.candidates] == [
+            self.root["id"],
+            self.sub1["id"],
+            self.t1["id"],
+            self.t2["id"],
+            self.sub2["id"],
+            self.t3["id"],
+            self.t4["id"],
+        ]
+        assert context.candidates[1]["parent_id"] == self.root["id"]
+        assert context.ancestor_ids[self.t1["id"]] == {
+            self.root["id"],
+            self.sub1["id"],
+        }
+        assert service.are_in_different_branches(
+            context.ancestor_ids, self.sub1["id"], self.t1["id"]
+        ) is False
+
+    async def test_scope_context_non_course_model_and_settings_required(self):
+        custom_model = await OntologyModel.objects.acreate(
+            name="custom-model", label="Custom", description=""
+        )
+        type_a = await VertexType.objects.acreate(
+            ontology_model=custom_model, name="Custom.A", label="A"
+        )
+        type_b = await VertexType.objects.acreate(
+            ontology_model=custom_model, name="Custom.B", label="B"
+        )
+        rel_type = await RelationshipType.objects.acreate(
+            ontology_model=custom_model, name="Custom.Rel", label="Rel"
+        )
+        ontology = await Ontology.objects.acreate(
+            name="CustomOntology", label="Custom", description="", user_id=None
+        )
+        await ontology.imports.aadd(custom_model)
+        v_a = await Vertex.objects.acreate(
+            ontology=ontology, type=type_a, name="va", label="A1"
+        )
+        v_b = await Vertex.objects.acreate(
+            ontology=ontology, type=type_b, name="vb", label="B1"
+        )
+        with self.assertRaises(ModelSettingsRequiredConflict):
+            await service.get_scope_context(str(ontology.id), user_id=None)
+        await service.create_model_setting(
+            {
+                "ontology_model_name": custom_model.name,
+                "vertex_type_names": ["Custom.A"],
+                "intervals": [
+                    {
+                        "min": 0,
+                        "max": 100,
+                        "relationship_type_name": rel_type.name,
+                    }
+                ],
+            }
+        )
+        context = await service.get_scope_context(str(ontology.id), user_id=None)
+        assert [item["id"] for item in context.candidates] == [str(v_a.id)]
+        assert all(item["id"] != str(v_b.id) for item in context.candidates)
+        created = await service.create_grid(str(ontology.id), {}, user_id=None)
+        assert [item["id"] for item in created["elements"]] == [str(v_a.id)]
 
     async def test_grid_crud_and_validation(self):
         created = await service.create_grid(self.ontology_id, {}, user_id=None)
@@ -132,11 +282,10 @@ class GridServiceTest(TestCase):
                 self.ontology_id, "00000000-0000-0000-0000-000000000000", user_id=None
             )
 
-    async def test_incompatible_model_conflict(self):
+    async def test_model_without_imports_conflict(self):
         ontology = await Ontology.objects.acreate(
-            name="Incompatible", label="Incompatible", description="", user_id=None
+            name="NoModelOntology", label="NoModel", description="", user_id=None
         )
-        await ontology.imports.aadd(self.normative_model)
         with self.assertRaises(Conflict):
             await service.get_scope_context(str(ontology.id), user_id=None)
 

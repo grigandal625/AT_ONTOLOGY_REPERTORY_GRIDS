@@ -49,6 +49,8 @@ class ModelsTest(TestCase):
         assert self.grid.generated_at is None
         assert link.direction_uncertain is False
         assert settings.intervals == DEFAULT_INTERVALS
+        assert settings.vertex_type_names == []
+        assert settings.hierarchy_relationship_type_name is None
         first = default_intervals()
         first[0]["max"] = 999
         assert default_intervals()[0]["max"] == 30.0

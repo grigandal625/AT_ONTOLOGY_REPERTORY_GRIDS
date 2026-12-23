@@ -161,6 +161,16 @@ class RepertoryGridModelSettings(models.Model):
     ontology_model_name = models.CharField(
         max_length=255, unique=True, verbose_name=_("ontology_model_name")
     )
+    vertex_type_names = models.JSONField(
+        default=list, verbose_name=_("vertex_type_names")
+    )
+    hierarchy_relationship_type_name = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name=_("hierarchy_relationship_type_name"),
+    )
     intervals = models.JSONField(default=default_intervals, verbose_name=_("intervals"))
     created_at = models.DateTimeField(auto_now_add=True, verbose_name=_("created_at"))
     updated_at = models.DateTimeField(auto_now=True, verbose_name=_("updated_at"))

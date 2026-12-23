@@ -13,6 +13,16 @@ from at_ontology_structure.apps.course_structure import service as structure_ser
 MODEL_DEFINITIONS = Path(model_definitions.__file__).resolve().parent
 
 
+DEFAULT_COURSE_MODEL_NAME = "applied-course-discipline-types-v20_12_2026"
+DEFAULT_COURSE_VERTEX_TYPE_NAMES = [
+    "CourceDiscipline.vertex_types.Section",
+    "CourceDiscipline.vertex_types.Subsection",
+    "CourceDiscipline.vertex_types.Topic",
+    "CourceDiscipline.vertex_types.Subtopic",
+]
+DEFAULT_HIERARCHY_TYPE_NAME = "CourceDiscipline.relationship_types.Hierarchy"
+
+
 def load_test_models():
     call_command(
         "load_ontology_model", file=str(MODEL_DEFINITIONS / "normative-types.mdl.yaml")
@@ -24,9 +34,32 @@ def load_test_models():
         ),
     )
     return (
-        OntologyModel.objects.get(name="applied-course-discipline-types-v20_12_2026"),
+        OntologyModel.objects.get(name=DEFAULT_COURSE_MODEL_NAME),
         OntologyModel.objects.get(name="normative-types"),
     )
+
+
+def create_test_model_settings(
+    model_name: str = None,
+    *,
+    vertex_type_names=None,
+    hierarchy_relationship_type_name=None,
+    intervals=None,
+):
+    from at_ontology_repertory_grids.apps.repertory_grids import service
+
+    data = {
+        "ontology_model_name": model_name or DEFAULT_COURSE_MODEL_NAME,
+        "vertex_type_names": (
+            list(vertex_type_names)
+            if vertex_type_names is not None
+            else list(DEFAULT_COURSE_VERTEX_TYPE_NAMES)
+        ),
+        "hierarchy_relationship_type_name": hierarchy_relationship_type_name,
+    }
+    if intervals is not None:
+        data["intervals"] = intervals
+    return async_to_sync(service.create_model_setting)(data)
 
 
 def create_test_ontology(name="Course", *, model=None, user_id=None, is_public=True):
