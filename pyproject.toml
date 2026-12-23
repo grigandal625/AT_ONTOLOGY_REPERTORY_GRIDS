@@ -1,0 +1,28 @@
+[tool.poetry]
+name = "at-ontology-repertory-grids"
+version = "0.1.0"
+description = "Component for adaptive repertory grid method (F_am) support"
+authors = ["grigandal625"]
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = "^3.12"
+django = "^6.0"
+uvicorn = "^0.35.0"
+psycopg2-binary = "^2.9.10"
+whitenoise = "^6.9.0"
+python-dotenv = "^1.2.1"
+django-cors-headers = "^4.7.0"
+drf-spectacular = "^0.30.0"
+django-filter = "^26.1"
+at-queue = {git = "https://github.com/grigandal625/AT_QUEUE.git", rev = "master"}
+adrf = {git = "https://github.com/grigandal625/adrf.git", rev = "main"}
+at-ontology = {git = "https://github.com/grigandal625/AT-ONTOLOGY.git", rev = "main"}
+at-ontology-structure = {git = "https://github.com/grigandal625/AT_ONTOLOGY_STRUCTURE.git", rev = "master"}
+
+[tool.poetry.group.dev.dependencies]
+pre-commit = "^4.1.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
