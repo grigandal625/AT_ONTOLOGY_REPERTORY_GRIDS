@@ -108,6 +108,77 @@ poetry run python -m at_ontology_repertory_grids
 - `generate_links(ontology_id, grid_id, data=None, auth_token=None)`
 - `get_generated_links(ontology_id, grid_id, auth_token=None)`
 
+## Загрузка конструктов и оценок из legacy-БД
+
+Management-команда `load_constructs_from_legacy_db` читает таблицы
+`constructs` и `topic_constructs` legacy SQLite-базы и наполняет глобальные
+конструкты и оценки матриц (`ConstructScore`) по вершинам онтологий с
+`metadata.legacy_db_id` (типы `Competence` пропускаются; для целевых
+онтологий при необходимости создаётся `RepertoryGrid`). Импорт идемпотентен:
+существующие конструкты переиспользуются, оценки обновляются по уникальному
+ключу `(grid, construct, element_id)`. Расчёт связей в эту команду не входит —
+для него используется отдельная команда `generate_grid_links`.
+
+```bash
+poetry run python manage.py load_constructs_from_legacy_db \
+  --db ../AT-ONTOLOGY/at_ontology/apps/ontology/tests/fixtures/legacy_db/development.sqlite3 \
+  [--ontology <uuid-or-name> ...] \
+  [--vertex-type-name <full-type-name> ...] \
+  [--clear-scores]
+```
+
+- Без `--ontology` обрабатываются все онтологии; без `--vertex-type-name` —
+  все вершины с `metadata.legacy_db_id`, кроме типов `Competence`.
+- `--clear-scores` удаляет прежние оценки целевых матриц перед импортом.
+
+## Расчёт связей
+
+Management-команда `generate_grid_links` запускает расчёт связей для
+репертуарных решёток и может загрузить настройки моделей
+(`RepertoryGridModelSettings`) из JSON-файлов. Параметр `--settings-json`
+множественный: можно передать несколько файлов (через пробел или повторяя
+параметр); файл может содержать один объект настроек, список объектов для
+нескольких моделей или словарь `{"<model-name>": {...}}`. Настройки из файлов
+создаются, если отсутствуют в БД, и перезаписывают существующие — приоритет у
+файлов.
+
+```bash
+poetry run python manage.py generate_grid_links \
+  [--ontology <uuid-or-name> ...] \
+  [--settings-json settings-course.json settings-normative.json] \
+  [--confirm-missing] [--default-score 0] \
+  [--user-id <id>]
+```
+
+Пример JSON-файла с настройками одной или нескольких моделей:
+
+```json
+[
+  {
+    "ontology_model_name": "applied-course-discipline-types-v20_12_2026",
+    "vertex_type_names": [
+      "CourceDiscipline.vertex_types.Section",
+      "CourceDiscipline.vertex_types.Subsection",
+      "CourceDiscipline.vertex_types.Topic",
+      "CourceDiscipline.vertex_types.Subtopic"
+    ],
+    "hierarchy_relationship_type_name": "CourceDiscipline.relationship_types.Hierarchy",
+    "intervals": [
+      {"min": 0, "max": 30, "relationship_type_name": "CourceDiscipline.relationship_types.Agregation"},
+      {"min": 30, "max": 45, "relationship_type_name": "CourceDiscipline.relationship_types.Association"},
+      {"min": 45, "max": 100, "relationship_type_name": "CourceDiscipline.relationship_types.Weak"}
+    ]
+  }
+]
+```
+
+- Без `--ontology` обрабатываются все онтологии с существующими решётками;
+  для онтологии без решётки выводится ошибка.
+- `--confirm-missing`/`--default-score` передаются в расчёт связей для
+  заполнения пропущенных оценок.
+- При ошибке расчёта по одной из онтологий остальные обрабатываются, команда
+  завершается с ошибкой и перечисляет проблемные онтологии.
+
 ## Проверка
 
 ```bash
