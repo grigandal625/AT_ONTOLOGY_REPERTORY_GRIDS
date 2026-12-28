@@ -1,4 +1,5 @@
 import os
+import sys
 
 import django
 import dotenv
@@ -9,7 +10,7 @@ from at_ontology_repertory_grids.core.arguments import get_args
 
 dotenv.load_dotenv()
 
-args = get_args()
+args = {} if len(sys.argv) > 1 and sys.argv[1] == "call_command" else get_args()
 for arg_name, arg_value in args.items():
     env_name = ARGS_TO_ENV_MAPPING.get(arg_name)
     if env_name and arg_value is not None:

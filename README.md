@@ -51,6 +51,7 @@ CLI-аргументы (приоритет CLI > env > `.env` > defaults): `--se
 ```bash
 poetry install
 poetry run python -m at_ontology_repertory_grids
+poetry run python -m at_ontology_repertory_grids call_command <command> [args]   # Django management-команда без запуска сервера
 ```
 
 При запуске `__main__.py`:

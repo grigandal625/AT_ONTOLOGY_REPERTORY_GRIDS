@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import sys
 from typing import Tuple
 
 from at_queue.core.session import ConnectionParameters
@@ -15,6 +16,50 @@ from at_ontology_repertory_grids.core.component import ATOntologyRepertoryGrids
 logger = logging.getLogger(__name__)
 
 CONNECTION_KEYS = ("url", "host", "port", "login", "password", "virtualhost", "ssl")
+
+
+def run_call_command(argv: list[str]) -> int:
+    if not argv:
+        print(
+            "Usage: python -m at_ontology_repertory_grids call_command <command> [args...]",
+            file=sys.stderr,
+        )
+        return 2
+
+    command_name, *command_args = argv
+    commands = management.get_commands()
+    if command_name not in commands:
+        print(f"Unknown command: {command_name!r}", file=sys.stderr)
+        return 1
+
+    command = management.load_command_class(commands[command_name], command_name)
+    command._called_from_command_line = True
+    parser = command.create_parser("python -m at_ontology_repertory_grids call_command", command_name)
+    options = vars(parser.parse_args(command_args))
+    positional_args = []
+    for action in parser._actions:
+        if action.option_strings:
+            continue
+        value = options.pop(action.dest, None)
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            positional_args.extend(value)
+        else:
+            positional_args.append(value)
+    try:
+        management.call_command(command, *positional_args, **options)
+    except management.base.SystemCheckError as exc:
+        if options.get("traceback"):
+            raise
+        print(str(exc), file=sys.stderr)
+        return getattr(exc, "returncode", 1)
+    except management.base.CommandError as exc:
+        if options.get("traceback"):
+            raise
+        print(f"{exc.__class__.__name__}: {exc}", file=sys.stderr)
+        return getattr(exc, "returncode", 1)
+    return 0
 
 
 def get_component(args: dict | None = None) -> Tuple[ATOntologyRepertoryGrids, dict]:
@@ -80,6 +125,9 @@ async def main_with_django(args: dict | None = None):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "call_command":
+        sys.exit(run_call_command(sys.argv[2:]))
+
     management.call_command("migrate", database="default", interactive=False)
     management.call_command("migrate", database="ontology", interactive=False)
     management.call_command(
