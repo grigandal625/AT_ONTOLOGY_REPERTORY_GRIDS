@@ -1,8 +1,17 @@
 import argparse
 import os
+import sys
 
 
-def get_args() -> dict:
+def get_call_command_index(argv: list[str] | None = None) -> int | None:
+    argv = sys.argv if argv is None else argv
+    for index, value in enumerate(argv[1:], start=1):
+        if value == "call_command":
+            return index
+    return None
+
+
+def get_args(argv: list[str] | None = None) -> dict:
     parser = argparse.ArgumentParser(
         prog="at-ontology-repertory-grids",
         description="Base server for at-ontology-repertory-grids",
@@ -84,7 +93,63 @@ def get_args() -> dict:
         default=int(os.getenv("AT_ONTOLOGY_REPERTORY_GRIDS_PORT", "8000")),
         type=int,
     )
-    return vars(parser.parse_args())
+    # DB_ENGINE
+    parser.add_argument(
+        "-db",
+        "--db-engine",
+        dest="db_engine",
+        help="Database engine",
+        required=False,
+        default=os.getenv("DB_ENGINE", "sqlite"),
+        choices=["postgres", "sqlite"],
+    )
+    # DB_NAME
+    parser.add_argument(
+        "-dbname",
+        "--db-name",
+        dest="db_name",
+        help="Database name (or database path for sqlite engine)",
+        required=False,
+        default=os.getenv("DB_NAME", "at_ontology_repertory_grids"),
+    )
+    # DB_USER
+    parser.add_argument(
+        "-dbuser",
+        "--db-user",
+        dest="db_user",
+        help="Database user",
+        required=False,
+        default=os.getenv("DB_USER", "at_ontology_repertory_grids"),
+    )
+    # DB_PASSWORD
+    parser.add_argument(
+        "-dbpass",
+        "--db-password",
+        dest="db_password",
+        help="Database password",
+        required=False,
+        default=os.getenv("DB_PASS", None),
+    )
+    # DB_HOST
+    parser.add_argument(
+        "-dbh",
+        "--db-host",
+        dest="db_host",
+        help="Database host",
+        required=False,
+        default=os.getenv("DB_HOST", "postgres"),
+    )
+    # DB_PORT
+    parser.add_argument(
+        "-dbpt",
+        "--db-port",
+        dest="db_port",
+        help="Database port",
+        required=False,
+        default=int(os.getenv("DB_PORT", 5432)),
+        type=int,
+    )
+    return vars(parser.parse_args(argv))
 
 
 ARGS_TO_ENV_MAPPING = {
@@ -97,4 +162,10 @@ ARGS_TO_ENV_MAPPING = {
     "ssl": "RABBITMQ_SSL",
     "server_host": "AT_ONTOLOGY_REPERTORY_GRIDS_HOST",
     "server_port": "AT_ONTOLOGY_REPERTORY_GRIDS_PORT",
+    "db_engine": "DB_ENGINE",
+    "db_host": "DB_HOST",
+    "db_port": "DB_PORT",
+    "db_name": "DB_NAME",
+    "db_user": "DB_USER",
+    "db_password": "DB_PASS",
 }

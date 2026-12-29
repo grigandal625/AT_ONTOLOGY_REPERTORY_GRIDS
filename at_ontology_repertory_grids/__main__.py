@@ -11,6 +11,7 @@ from uvicorn import Server
 
 from at_ontology_repertory_grids.absolute.django_init import args
 from at_ontology_repertory_grids.absolute.django_init import django_application
+from at_ontology_repertory_grids.core.arguments import get_call_command_index
 from at_ontology_repertory_grids.core.component import ATOntologyRepertoryGrids
 
 logger = logging.getLogger(__name__)
@@ -125,8 +126,9 @@ async def main_with_django(args: dict | None = None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "call_command":
-        sys.exit(run_call_command(sys.argv[2:]))
+    call_command_index = get_call_command_index()
+    if call_command_index is not None:
+        sys.exit(run_call_command(sys.argv[call_command_index + 1:]))
 
     management.call_command("migrate", database="default", interactive=False)
     management.call_command("migrate", database="ontology", interactive=False)
