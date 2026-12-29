@@ -166,7 +166,7 @@ whitenoise = "^6.9.0"
 type = "git"
 url = "https://github.com/grigandal625/AT-ONTOLOGY.git"
 reference = "main"
-resolved_reference = "8fd93c477c5b00c4503f711a6a861c0092ca1ce2"
+resolved_reference = "501240ea115fdcb567f50b88e05552d12a1808b1"
 
 [[package]]
 name = "at-ontology-parser"
@@ -215,7 +215,7 @@ whitenoise = "^6.9.0"
 type = "git"
 url = "https://github.com/grigandal625/AT_ONTOLOGY_STRUCTURE.git"
 reference = "master"
-resolved_reference = "d5e85289e1579d0de31f48c93da8bf5b6760c87a"
+resolved_reference = "9ec8aacca025b8b7db36b4ebaebe2a9841455bbc"
 
 [[package]]
 name = "at-queue"
@@ -1995,13 +1995,13 @@ full = ["httpx (>=0.22.0)", "itsdangerous", "jinja2", "python-multipart (>=0.0.7
 
 [[package]]
 name = "typer"
-version = "0.30.3"
+version = "0.31.0"
 description = "Typer, build great CLIs. Easy to code. Based on Python type hints."
 optional = false
 python-versions = ">=3.11"
 files = [
-    {file = "typer-0.30.3-py3-none-any.whl", hash = "sha256:f2d15aae126778b54fdd28ad795618b9c7d62df6b81ced20125ed9c77703e2cd"},
-    {file = "typer-0.30.3.tar.gz", hash = "sha256:fff2bdd2c6e32764c61227ce9c3a631a94af0d049e8a4f01fef528ab5314b9b4"},
+    {file = "typer-0.31.0-py3-none-any.whl", hash = "sha256:682aa9814dfd4ded6cea33343fcdf0a590bcd8936b7d8b2f3f84a1ce07021a8c"},
+    {file = "typer-0.31.0.tar.gz", hash = "sha256:5ed6a7257c9486c9e0cbb9336550c675588d2c8f10e87283b86ec81f9eb84804"},
 ]
 
 [package.dependencies]
