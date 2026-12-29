@@ -12,6 +12,14 @@ from rest_framework.exceptions import ValidationError
 from at_ontology.apps.ontology.models import Ontology
 from at_ontology.apps.ontology.models import Relationship
 from at_ontology.apps.ontology.models import Vertex
+from at_ontology.apps.ontology_model.family import (
+    find_relationship_type_in_family,
+)
+from at_ontology.apps.ontology_model.family import find_vertex_type_in_family
+from at_ontology.apps.ontology_model.family import get_family_vertex_type_names
+from at_ontology.apps.ontology_model.family import model_family_ids
+from at_ontology.apps.ontology_model.family import model_family_ordered_ids
+from at_ontology.apps.ontology_model.family import model_importer_family_ids
 from at_ontology.apps.ontology_model.models import OntologyModel
 from at_ontology.apps.ontology_model.models import RelationshipType
 from at_ontology.apps.ontology_model.models import VertexType
@@ -187,19 +195,16 @@ async def validate_vertex_type_names(
         name=ontology_model_name
     ).afirst()
     if ontology_model is not None:
-        existing = {
-            name
-            async for name in VertexType.objects.filter(
-                ontology_model=ontology_model, name__in=cleaned
-            ).values_list("name", flat=True)
-        }
+        existing = set(
+            await get_family_vertex_type_names(ontology_model.id)
+        )
         missing = [name for name in cleaned if name not in existing]
         if missing:
             raise ValidationError(
                 {
                     "vertex_type_names": (
                         f"Тип вершины «{missing[0]}» отсутствует в модели "
-                        "онтологии"
+                        "онтологии или её импортах"
                     )
                 }
             )
@@ -226,14 +231,18 @@ async def validate_hierarchy_relationship_type_name(
         name=ontology_model_name
     ).afirst()
     if ontology_model is not None:
-        exists = await RelationshipType.objects.filter(
-            ontology_model=ontology_model, name=name
-        ).aexists()
+        exists = (
+            await find_relationship_type_in_family(
+                ontology_model.id, name
+            )
+            is not None
+        )
         if not exists:
             raise ValidationError(
                 {
                     "hierarchy_relationship_type_name": (
-                        f"Тип связи «{name}» отсутствует в модели онтологии"
+                        f"Тип связи «{name}» отсутствует в модели онтологии "
+                        "или её импортах"
                     )
                 }
             )
@@ -373,20 +382,21 @@ async def list_selectable_relationship_types(ontology_model_id) -> list[dict]:
     ontology_model = await OntologyModel.objects.filter(pk=looked_up_id).afirst()
     if ontology_model is None:
         raise NotFound("Модель онтологии не найдена")
-    result = []
-    async for relationship_type in RelationshipType.objects.filter(
-        ontology_model=ontology_model
-    ).order_by("name"):
-        if await _relationship_type_has_required(relationship_type):
-            continue
-        result.append(
-            {
+    by_name = {}
+    for model_id in await model_family_ordered_ids(ontology_model.id):
+        async for relationship_type in RelationshipType.objects.filter(
+            ontology_model_id=model_id
+        ).order_by("name", "id"):
+            if relationship_type.name in by_name:
+                continue
+            if await _relationship_type_has_required(relationship_type):
+                continue
+            by_name[relationship_type.name] = {
                 "name": relationship_type.name,
                 "label": relationship_type.label,
                 "description": relationship_type.description,
             }
-        )
-    return result
+    return sorted(by_name.values(), key=lambda item: item["name"])
 
 
 async def _validate_interval_types_for_model(
@@ -428,10 +438,11 @@ async def _reconcile_model_vertex_types(
     if not affected:
         return
     for ontology, model in affected:
+        family_ids = await model_family_ids(model.id)
         excluded_ids = [
             vertex_id
             async for vertex_id in Vertex.objects.filter(
-                ontology=ontology, type__ontology_model=model
+                ontology=ontology, type__ontology_model_id__in=family_ids
             )
             .exclude(type__name__in=new_names)
             .values_list("id", flat=True)
@@ -658,10 +669,16 @@ async def _serialize_ontology_item(ontology: Ontology) -> dict:
         ).afirst()
         settings_configured = bool(settings and settings.vertex_type_names)
         if settings_configured:
+            type_ids = set()
+            for type_name in settings.vertex_type_names:
+                vertex_type = await find_vertex_type_in_family(
+                    model.id, type_name
+                )
+                if vertex_type is not None:
+                    type_ids.add(vertex_type.id)
             elements_count = await Vertex.objects.filter(
                 ontology=ontology,
-                type__ontology_model=model,
-                type__name__in=settings.vertex_type_names,
+                type_id__in=type_ids,
             ).acount()
         else:
             elements_count = await Vertex.objects.filter(
@@ -712,7 +729,10 @@ async def list_ontologies_data(
     if filter_models is not None:
         if not filter_models:
             return {"public": [], "personal": []}
-        queryset = queryset.filter(imports__in=filter_models).distinct()
+        allowed_model_ids = set()
+        for model in filter_models:
+            allowed_model_ids |= await model_importer_family_ids(model.id)
+        queryset = queryset.filter(imports__id__in=allowed_model_ids).distinct()
     public = []
     async for ontology in queryset.filter(user_id__isnull=True):
         public.append(await _serialize_ontology_item(ontology))
@@ -798,26 +818,20 @@ async def get_required_model_settings(
         raise ModelSettingsInvalidConflict(
             "Список типов вершин в настройках модели некорректен"
         )
-    existing_names = {
-        name
-        async for name in VertexType.objects.filter(
-            ontology_model=ontology_model, name__in=names
-        ).values_list("name", flat=True)
-    }
-    missing = [name for name in names if name not in existing_names]
-    if missing:
-        raise ModelSettingsInvalidConflict(
-            f"Тип вершины «{missing[0]}» отсутствует в модели онтологии"
-        )
+    for name in names:
+        if await find_vertex_type_in_family(ontology_model.id, name) is None:
+            raise ModelSettingsInvalidConflict(
+                f"Тип вершины «{name}» отсутствует в модели онтологии или её импортах"
+            )
     hierarchy_name = settings.hierarchy_relationship_type_name
     if hierarchy_name:
-        hierarchy_type = await RelationshipType.objects.filter(
-            ontology_model=ontology_model, name=hierarchy_name
-        ).afirst()
+        hierarchy_type = await find_relationship_type_in_family(
+            ontology_model.id, hierarchy_name
+        )
         if hierarchy_type is None:
             raise ModelSettingsInvalidConflict(
                 "Тип иерархической связи "
-                f"«{hierarchy_name}» отсутствует в модели онтологии"
+                f"«{hierarchy_name}» отсутствует в модели онтологии или её импортах"
             )
     return ontology_model, settings
 
@@ -831,12 +845,18 @@ async def get_scope_context(
     else:
         check_read_access(ontology, user_id)
     ontology_model, settings = await get_required_model_settings(ontology)
+    type_ids = set()
+    for type_name in settings.vertex_type_names:
+        vertex_type = await find_vertex_type_in_family(
+            ontology_model.id, type_name
+        )
+        if vertex_type is not None:
+            type_ids.add(vertex_type.id)
     vertices = [
         vertex
         async for vertex in Vertex.objects.filter(
             ontology=ontology,
-            type__ontology_model=ontology_model,
-            type__name__in=settings.vertex_type_names,
+            type_id__in=type_ids,
         ).select_related("type")
     ]
     vertices_by_id = {str(vertex.id): vertex for vertex in vertices}
@@ -855,9 +875,14 @@ async def get_scope_context(
             ancestor_ids=ancestor_ids,
         )
 
-    hierarchy_type = await RelationshipType.objects.filter(
-        ontology_model=ontology_model, name=hierarchy_name
-    ).aget()
+    hierarchy_type = await find_relationship_type_in_family(
+        ontology_model.id, hierarchy_name
+    )
+    if hierarchy_type is None:
+        raise ModelSettingsInvalidConflict(
+            "Тип иерархической связи "
+            f"«{hierarchy_name}» отсутствует в модели онтологии или её импортах"
+        )
     vertex_ids = [vertex.id for vertex in vertices]
     parents_by_child = {str(vertex.id): [] for vertex in vertices}
     async for source_id, target_id in Relationship.objects.filter(
@@ -1371,11 +1396,14 @@ async def _resolve_relationship_types(
 ) -> dict[str, RelationshipType]:
     result = {}
     for type_name in sorted(type_names):
-        relationship_type = await RelationshipType.objects.filter(
-            ontology_model=ontology_model, name=type_name
-        ).afirst()
+        relationship_type = await find_relationship_type_in_family(
+            ontology_model.id, type_name
+        )
         if relationship_type is None:
-            raise Conflict(f"В модели онтологии отсутствует тип связи: {type_name}")
+            raise Conflict(
+                "В модели онтологии или её импортах отсутствует тип связи: "
+                f"{type_name}"
+            )
         result[type_name] = relationship_type
     return result
 
